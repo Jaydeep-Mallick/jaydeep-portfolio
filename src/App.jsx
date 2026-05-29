@@ -1,144 +1,214 @@
-import { useState, useEffect } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import CustomCursor from "./components/CustomCursor";
-import BackgroundGlow from "./components/BackgroundGlow";
-import Navbar from "./components/Navbar";
+import SiteNav from "./components/Navbar";
+import ScrollBar from "./components/ScrollHUD";
+import SolarSequenceBackground from "./components/SolarSequenceBackground";
 import Hero from "./sections/Hero";
 import Projects from "./sections/Projects";
 import About from "./sections/About";
 import Contact from "./sections/Contact";
-import { portfolioConfig } from "./config/portfolio";
-import Preloader3D from "./components/Preloader3D";
 
+/*
+ * Everswap-exact architecture:
+ *
+ *   body: 500vh tall  ← the "scroll space"
+ *   canvas: fixed     ← 3D Earth, z=0
+ *   sections: fixed   ← 4 overlays, z=10, opacity driven by scrollY
+ *   nav/hud: fixed    ← z=50+
+ *
+ * A single RAF reads window.scrollY and updates:
+ *   1. Section opacity (crossfade at scroll thirds)
+ *   2. Nothing else — Earth reads scrollY itself
+ *
+ * Scroll territory per section (out of 500vh total):
+ *   Hero:     0  – 125vh   (peaks at 0)
+ *   Projects: 125 – 250vh  (peaks at 125vh)
+ *   About:    250 – 375vh  (peaks at 250vh)
+ *   Contact:  375 – 500vh  (peaks at 375vh)
+ *
+ * With 5 pages of scroll (page = window.innerHeight), each section
+ * occupies 1.25 pages. Progress = scrollY / maxScroll, so sectionProgress
+ * goes 0 → 3 across the full scroll range.
+ */
+
+const PAGE_COUNT = 5; // total body height = 5 * 100vh
+
+/* ── Minimal preloader ──────────────────────────────────────── */
+function Preloader({ pct }) {
+  return (
+    <div
+      style={{
+        position: "fixed", inset: 0, zIndex: 9999,
+        background: "#000008",
+        display: "flex", flexDirection: "column",
+        alignItems: "center", justifyContent: "center",
+        gap: "2rem",
+      }}
+    >
+      {/* Logo */}
+      <div style={{ textAlign: "center" }}>
+        <div style={{
+          fontFamily: "'Space Grotesk',sans-serif",
+          fontWeight: 900, fontSize: "3rem",
+          letterSpacing: "-0.05em", color: "#F8F7F2",
+          lineHeight: 1,
+        }}>
+          J<span style={{ color: "#818cf8" }}>M</span>
+        </div>
+      </div>
+
+      {/* Slim progress bar — Everswap style */}
+      <div style={{ width: "160px", height: "1px", background: "rgba(248,247,242,0.08)" }}>
+        <div style={{
+          height: "100%", width: `${pct}%`,
+          background: "linear-gradient(to right, #818cf8, #38bdf8)",
+          transition: "width 0.05s linear",
+        }} />
+      </div>
+
+      {/* Percent */}
+      <span style={{
+        fontFamily: "'Space Mono',monospace",
+        fontSize: "10px", letterSpacing: "0.3em",
+        color: "rgba(129,140,248,0.4)",
+      }}>
+        {Math.round(pct).toString().padStart(3, "0")}%
+      </span>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════════════════════════ */
 export default function App() {
-  const [loading, setLoading] = useState(true);
-  const [loadingProgress, setLoadingProgress] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+  const [preloadPct, setPreloadPct] = useState(0);
 
-  // Preloader progress count
+  // When preloading reaches 100%, trigger setLoaded(true) after a brief delay
   useEffect(() => {
-    if (!loading) return;
-
-    const duration = 2800; // ms
-    const intervalTime = 30; // update frequency
-    const step = 100 / (duration / intervalTime);
-
-    const timer = setInterval(() => {
-      setLoadingProgress((prev) => {
-        const next = prev + step;
-        if (next >= 100) {
-          clearInterval(timer);
-          setTimeout(() => {
-            setLoading(false);
-          }, 300);
-          return 100;
-        }
-        return next;
-      });
-    }, intervalTime);
-
-    return () => clearInterval(timer);
-  }, [loading]);
-
-  // Handle setting state safely
-  const finishLoading = () => {
-    setLoading(false);
-  };
-
-  useEffect(() => {
-    if (loadingProgress === 100) {
-      const timeout = setTimeout(finishLoading, 400);
-      return () => clearTimeout(timeout);
+    if (preloadPct >= 100) {
+      const timer = setTimeout(() => {
+        setLoaded(true);
+      }, 500);
+      return () => clearTimeout(timer);
     }
-  }, [loadingProgress]);
+  }, [preloadPct]);
+
+  /* Refs to each section overlay — we update opacity directly in RAF */
+  const overlayRefs = useRef([null, null, null, null]);
+
+  /*
+   * Single RAF: reads scrollY, updates section opacities.
+   * We DON'T use React state here — direct DOM for 60fps.
+   *
+   * sp = sectionProgress = scrollNorm × 3  (0→3)
+   * opacity_i = clamp(1 - |sp - i| / 0.5, 0, 1)
+   *
+   * This gives each section a visibility window of ±0.5 section-widths.
+   * Sections fully visible at their index, invisible 0.5 away.
+   */
+  useEffect(() => {
+    if (!loaded) return;
+
+    let raf;
+    const tick = () => {
+      const max = Math.max(document.documentElement.scrollHeight - window.innerHeight, 1);
+      const norm = window.scrollY / max;
+      const sp = norm * 3; // 0 → 3
+
+      overlayRefs.current.forEach((el, i) => {
+        if (!el) return;
+        const dist = Math.abs(sp - i);
+        const opacity = Math.max(0, 1 - dist / 0.48);
+        el.style.opacity = String(opacity);
+        el.style.pointerEvents = opacity > 0.2 ? "auto" : "none";
+      });
+
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [loaded]);
 
   return (
     <>
-      <CustomCursor />
-      
-      <AnimatePresence mode="wait">
-        {loading ? (
-          // Preloader overlay
-          <motion.div
-            key="preloader"
-            initial={{ opacity: 1 }}
-            exit={{ 
-              y: "-100vh",
-              transition: { duration: 0.8, ease: [0.76, 0, 0.24, 1], delay: 0.2 }
-            }}
-            className="fixed inset-0 z-9999 flex flex-col justify-between p-10 bg-black text-white"
+      {/* ── 1. Fixed sequence canvas — always at z=0 ── */}
+      <div style={{ position: "fixed", inset: 0, zIndex: 0 }}>
+        <SolarSequenceBackground
+          onProgress={(pct) => setPreloadPct(pct)}
+          onLoaded={() => setPreloadPct(100)}
+        />
+      </div>
+
+      {/* ── 2. Film grain ── */}
+      <div className="film-grain" aria-hidden="true" />
+
+      {/* ── 3. Section overlays — all fixed, opacity driven by RAF ── */}
+      {loaded && (
+        <>
+          {/* Hero — index 0 (starts visible) */}
+          <div
+            ref={el => { overlayRefs.current[0] = el; }}
+            className="ev-section-overlay"
+            style={{ opacity: 1 }}
           >
-            {/* Top info */}
-            <div className="flex justify-between items-center text-xs font-bold tracking-widest text-neutral-500 uppercase relative z-20">
-              <span>{portfolioConfig.personal.name}</span>
-              <span>© {new Date().getFullYear()}</span>
-            </div>
+            <Hero />
+          </div>
 
-            {/* 3D Visualizer Background */}
-            <Preloader3D progress={loadingProgress} />
-
-            {/* Bottom loader tracker */}
-            <div className="flex flex-col gap-4 relative z-20 w-full max-w-3xl mx-auto mb-4">
-              {/* Name & Subtitle Branding */}
-              <div className="text-center mb-2">
-                <h1 className="font-display font-black text-4xl sm:text-5xl md:text-6xl tracking-tighter uppercase leading-none overflow-hidden select-none text-white">
-                  <motion.span
-                    initial={{ y: "100%" }}
-                    animate={{ y: 0 }}
-                    transition={{ duration: 0.8, ease: [0.16, 1, 0.3, 1], delay: 0.1 }}
-                    className="inline-block"
-                  >
-                    Jaydeep Mallick
-                  </motion.span>
-                </h1>
-
-                <motion.span 
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  transition={{ duration: 0.5, delay: 0.4 }}
-                  className="text-[10px] sm:text-xs font-black uppercase tracking-[0.3em] text-neon-purple mt-2 block"
-                >
-                  Initializing 3D Experience
-                </motion.span>
-              </div>
-
-              <div className="flex justify-between items-end text-xs font-bold tracking-widest uppercase">
-                <span className="text-neutral-500">System Checklist Loading...</span>
-                <span className="text-white text-lg font-display font-black">{Math.round(loadingProgress)}%</span>
-              </div>
-              {/* Progress bar container */}
-              <div className="h-[2px] w-full bg-neutral-900 overflow-hidden relative">
-                <motion.div 
-                  className="h-full bg-gradient-to-r from-neon-purple to-neon-pink absolute top-0 left-0"
-                  style={{ width: `${loadingProgress}%` }}
-                />
-              </div>
-            </div>
-          </motion.div>
-        ) : (
-          // Main Website Content
-          <motion.div
-            key="main-content"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.6 }}
-            className="relative min-h-screen text-white flex flex-col items-center bg-dark-bg selection:bg-neon-pink/30 selection:text-white"
+          {/* Projects — index 1 */}
+          <div
+            ref={el => { overlayRefs.current[1] = el; }}
+            className="ev-section-overlay"
+            style={{ opacity: 0, pointerEvents: "none" }}
           >
-            {/* Background Layer */}
-            <BackgroundGlow />
+            <Projects />
+          </div>
 
-            {/* Header Floating Navbar */}
-            <Navbar />
+          {/* About — index 2 */}
+          <div
+            ref={el => { overlayRefs.current[2] = el; }}
+            className="ev-section-overlay"
+            style={{ opacity: 0, pointerEvents: "none" }}
+          >
+            <About />
+          </div>
 
-            {/* Main Sections */}
-            <main className="w-full flex-grow flex flex-col items-center relative z-10">
-              <Hero />
-              <Projects />
-              <About />
-              <Contact />
-            </main>
+          {/* Contact — index 3 */}
+          <div
+            ref={el => { overlayRefs.current[3] = el; }}
+            className="ev-section-overlay"
+            style={{ opacity: 0, pointerEvents: "none" }}
+          >
+            <Contact />
+          </div>
+        </>
+      )}
+
+      {/* ── 4. Persistent UI ── */}
+      {loaded && (
+        <>
+          <CustomCursor />
+          <SiteNav overlayRefs={overlayRefs} />
+          <ScrollBar />
+        </>
+      )}
+
+      {/* ── 5. Preloader ── */}
+      <AnimatePresence>
+        {!loaded && (
+          <motion.div key="pre" exit={{ opacity: 0 }} transition={{ duration: 0.5 }}>
+            <Preloader pct={preloadPct} />
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* ── 6. Scroll spacer — creates scroll territory ── */}
+      {/* 500vh total; sections activated at 0%, 33%, 67%, 100% of maxScroll */}
+      <div
+        style={{ height: `${PAGE_COUNT * 100}vh` }}
+        id="scroll-space"
+        aria-hidden="true"
+      />
     </>
   );
 }
